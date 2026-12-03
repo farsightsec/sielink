@@ -11,6 +11,7 @@ package rawlink_test
 import (
 	"errors"
 	"log"
+	"net"
 	"sync"
 	"testing"
 	"time"
@@ -29,14 +30,6 @@ var server = "localhost:8765"
 var serverURL = "ws://" + server
 
 var clientURL = "ws://localhost:4321/client"
-
-func testDial(l *rawlink.Link, URL string) error {
-	conn, err := websocket.Dial(URL, "", clientURL)
-	if err != nil {
-		return err
-	}
-	return l.HandleConnection(conn)
-}
 
 type testLink struct {
 	clientWg, serverWg     sync.WaitGroup
@@ -63,10 +56,15 @@ func newTestLink(t *testing.T, name string, nconn int) *testLink {
 
 	for i := 0; i < nconn; i++ {
 		go func() {
-			if err := testDial(tl.clientLink, tl.serverURL); err != nil {
-				t.Log(err)
+			conn, err := websocket.Dial(tl.serverURL, "", clientURL)
+			if err != nil {
 				tl.clientWg.Done()
 				tl.serverWg.Done()
+				t.Error(err)
+				return
+			}
+			if err := tl.clientLink.HandleConnection(conn); err != nil {
+				t.Log(err)
 			}
 		}()
 	}
@@ -94,8 +92,13 @@ func waitFor(t time.Duration, f func()) error {
 }
 
 func init() {
+	// Bind synchronously so tests can't race the listener coming up.
+	ln, err := net.Listen("tcp", server)
+	if err != nil {
+		log.Fatal(err)
+	}
 	go func() {
-		log.Fatal(http.ListenAndServe(server, nil))
+		log.Fatal(http.Serve(ln, nil))
 	}()
 }
 
@@ -164,7 +167,10 @@ func TestLinkControlMessage(t *testing.T) {
 			swg.Done()
 			return
 		}
-		scwg.Done()
+		// Ignore empty topology returned by initial handshake.
+		if len(m.Subscription) > 0 {
+			scwg.Done()
+		}
 	}
 
 	tl.clientLink.TopologyFunc = func(c *websocket.Conn, m *sielink.Topology) {
@@ -173,7 +179,10 @@ func TestLinkControlMessage(t *testing.T) {
 			cwg.Done()
 			return
 		}
-		ccwg.Done()
+		// Ignore empty topology returned by initial handshake.
+		if len(m.Path) > 0 {
+			ccwg.Done()
+		}
 	}
 
 	t.Log("clientLink.SetSubscription")
@@ -224,8 +233,12 @@ func TestLinkAlert(t *testing.T) {
 		}))
 	cl := rawlink.NewLink()
 
-	err := waitFor(time.Second, func() {
-		t.Log(testDial(cl, serverURL+"/TestLinkAlert"))
+	conn, err := websocket.Dial(serverURL+"/TestLinkAlert", "", clientURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = waitFor(time.Second, func() {
+		t.Log(cl.HandleConnection(conn))
 	})
 	if err != nil {
 		t.Error(err)
@@ -250,8 +263,12 @@ func TestLinkVersion(t *testing.T) {
 
 	cl := rawlink.NewLink()
 
-	err := waitFor(time.Second, func() {
-		t.Log(testDial(cl, serverURL+"/TestLinkVersion"))
+	conn, err := websocket.Dial(serverURL+"/TestLinkVersion", "", clientURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = waitFor(time.Second, func() {
+		t.Log(cl.HandleConnection(conn))
 	})
 	if err != nil {
 		t.Error(err)
